@@ -1,0 +1,20 @@
+{
+  "generatedAt": "2026-12-15T14:31:54.014Z",
+  "datasetSize": 240,
+  "groupCounts": {
+    "no_intent": 37,
+    "clarify": 18,
+    "recommend": 127,
+    "no_match": 58
+  },
+  "categoryCounts": {
+    "unknown": 37,
+    "laptop": 47,
+    "headphones": 46,
+    "tablet": 40,
+    "smartphone": 35,
+    "smartwatch": 35
+  },
+  "seed": 20261215,
+  "note": "Synthetic labelled regression set generated from the controlled vocabulary and catalogue metadata."
+}

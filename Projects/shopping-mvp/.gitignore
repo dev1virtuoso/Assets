@@ -1,0 +1,8 @@
+node_modules/
+.DS_Store
+data/sessions/
+data/logs/
+data/shopping.db-wal
+data/shopping.db-shm
+data/eval-results.json
+data/eval-smoke.json

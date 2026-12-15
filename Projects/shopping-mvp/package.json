@@ -1,0 +1,23 @@
+{
+  "name": "shopping-mvp",
+  "version": "1.0.0",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "description": "Shopping MVP — an evidence-grounded tech shopping decision system backed by SQLite, Ollama, clef-flash and qwen3.5:9b.",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js",
+    "db:seed": "node scripts/seed-db.mjs",
+    "db:reset": "node scripts/seed-db.mjs --reset",
+    "test": "node --test tests/*.test.mjs",
+    "eval:build": "node scripts/build-eval.mjs",
+    "eval": "node scripts/evaluate.mjs",
+    "eval:smoke": "node scripts/evaluate.mjs --limit 16 --stratified",
+    "scores:build": "node scripts/precompute-scores.mjs",
+    "warm:embeddings": "node scripts/warm-embeddings.mjs"
+  },
+  "engines": {
+    "node": ">=22.5"
+  }
+}

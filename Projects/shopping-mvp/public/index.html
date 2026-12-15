@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Shopping MVP — 以 SQLite、clef-flash 與 qwen3.5:9b 驅動、有證據支撐的科技商品購物決策助手。">
+  <title>Shopping MVP · 科技購物決策</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='18' fill='%231e211c'/%3E%3Cpath d='M18 46V18h7l14 19V18h7v28h-7L25 27v19z' fill='%23f6efe2'/%3E%3Ccircle cx='47' cy='18' r='5' fill='%23e45b35'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <a class="brand" href="#chat" data-view-link="chat" aria-label="Shopping MVP 首頁">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 40 40" width="38" height="38"><rect width="40" height="40" rx="12" fill="currentColor"/><path d="M11.5 16h17l1.7 13H9.8z" fill="#f6efe2"/><path d="M15.3 16a4.7 4.7 0 0 1 9.4 0" fill="none" stroke="#f6efe2" stroke-width="2"/><circle cx="30" cy="11" r="3.4" fill="#e45b35"/></svg>
+        </span>
+        <span class="brand-copy">
+          <strong>Shopping MVP</strong>
+          <small>科技購物決策</small>
+        </span>
+      </a>
+
+      <nav class="main-nav" aria-label="主導覽">
+        <button class="nav-item is-active" data-view="chat" type="button">選物對話</button>
+        <button class="nav-item" data-view="traces" type="button">決策紀錄</button>
+        <button class="nav-item" data-view="eval" type="button">離線評估</button>
+      </nav>
+
+      <div class="top-actions">
+        <div class="model-pill" id="health-pill" title="正在檢查 Ollama 模型">
+          <span class="status-dot"></span>
+          <span id="health-text">連線中…</span>
+        </div>
+        <button class="new-chat-btn" id="new-chat" type="button" title="開始新的購物對話">
+          <span aria-hidden="true">＋</span> 新對話
+        </button>
+      </div>
+    </header>
+
+    <main class="workspace">
+      <!-- ───────────────────────── Chat ───────────────────────── -->
+      <section class="view view-chat is-active" id="view-chat" aria-label="選物對話">
+        <div class="chat-column">
+          <div class="chat-scroll" id="chat-scroll">
+            <div class="hero" id="hero">
+              <div class="hero-kicker">
+                <span class="kicker-line"></span>
+                <span>EVIDENCE-GROUNDED SHOPPING</span>
+                <span class="kicker-chip">MVP · LOCAL</span>
+              </div>
+              <h1>說說你想買什麼，<br><em>我把理由也一起找出來。</em></h1>
+              <p class="hero-lead">
+                Shopping MVP 先用 SQLite 資料庫把關預算、產地與「不要中國製」這類硬條件，
+                再用 clef-flash 評分、qwen3.5:9b 寫出有依據的推薦。
+              </p>
+
+              <div class="prompt-grid" id="prompt-grid">
+                <button class="prompt-card" type="button" data-prompt="預算 40,000 元以內，想找一台輕便的商務筆電，不要中國製">
+                  <span class="prompt-no">01</span>
+                  <span class="prompt-body">
+                    <strong>輕便的商務筆電</strong>
+                    <span>40,000 元以內 · 不要中國製</span>
+                  </span>
+                  <span class="prompt-arrow" aria-hidden="true">↗</span>
+                </button>
+                <button class="prompt-card" type="button" data-prompt="預算 20,000 元以內，想找一支防水、支援快充的手機">
+                  <span class="prompt-no">02</span>
+                  <span class="prompt-body">
+                    <strong>防水快充手機</strong>
+                    <span>20,000 元以內 · 防水</span>
+                  </span>
+                  <span class="prompt-arrow" aria-hidden="true">↗</span>
+                </button>
+                <button class="prompt-card" type="button" data-prompt="想買一台平板給學生用，預算 15,000 元，要支援觸控筆">
+                  <span class="prompt-no">03</span>
+                  <span class="prompt-body">
+                    <strong>學生平板</strong>
+                    <span>15,000 元以內 · 支援觸控筆</span>
+                  </span>
+                  <span class="prompt-arrow" aria-hidden="true">↗</span>
+                </button>
+                <button class="prompt-card" type="button" data-prompt="預算 8,000 元，通勤用的降噪耳機，要輕便">
+                  <span class="prompt-no">04</span>
+                  <span class="prompt-body">
+                    <strong>通勤降噪耳機</strong>
+                    <span>8,000 元以內 · 輕便</span>
+                  </span>
+                  <span class="prompt-arrow" aria-hidden="true">↗</span>
+                </button>
+              </div>
+
+              <div class="engine-strip" aria-label="系統分工">
+                <div class="engine"><span class="engine-dot engine-dot--clef"></span><strong>clef-flash</strong><span>意圖 · 受控分類 · 評分 · 覆核</span></div>
+                <div class="engine"><span class="engine-dot engine-dot--qwen"></span><strong>qwen3.5:9b</strong><span>槽位抽取 · 推薦文案</span></div>
+                <div class="engine"><span class="engine-dot engine-dot--db"></span><strong>SQLite</strong><span>商品資料 · 硬過濾 · BM25 + 向量召回</span></div>
+              </div>
+            </div>
+
+            <div class="messages" id="messages" aria-live="polite"></div>
+          </div>
+
+          <div class="composer-wrap">
+            <div class="qwen-drawer" id="qwen-drawer" data-open="false">
+              <button class="qwen-drawer-head" id="qwen-toggle" type="button" aria-expanded="false" aria-controls="qwen-drawer-body">
+                <span class="qwen-mark" aria-hidden="true">Q</span>
+                <span class="qwen-title">Qwen 完整輸出</span>
+                <span class="qwen-sub" id="qwen-sub">最新一回 · 預設收起</span>
+                <span class="qwen-chevron" aria-hidden="true">⌄</span>
+              </button>
+              <div class="qwen-drawer-body" id="qwen-drawer-body" hidden>
+                <div id="qwen-output-content"></div>
+              </div>
+            </div>
+            <form class="composer" id="composer" autocomplete="off">
+              <textarea id="input" rows="1" maxlength="2000" placeholder="例如：預算 40,000 元以內，想找一台輕便的商務筆電，不要中國製" aria-label="輸入購物需求"></textarea>
+              <button class="send-btn" id="send-btn" type="submit" aria-label="送出需求">
+                <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M5 12h13M12 5l7 7-7 7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </button>
+            </form>
+            <p class="composer-note">
+              <span class="note-dot"></span>
+              Shopping MVP 只根據目錄資料與檢索證據回答；商品、價格與庫存為示範資料。Enter 送出，Shift + Enter 換行。
+            </p>
+          </div>
+        </div>
+
+        <aside class="inspector" id="inspector" aria-label="決策透視">
+          <div class="inspector-head">
+            <div>
+              <span class="eyebrow">DECISION TRACE</span>
+              <h2>決策透視</h2>
+            </div>
+            <span class="trace-id" id="trace-id">—</span>
+          </div>
+
+          <div class="inspector-empty" id="inspector-empty">
+            <div class="empty-orbit" aria-hidden="true">
+              <span class="orbit-core"></span>
+              <span class="orbit-ring orbit-ring--one"></span>
+              <span class="orbit-ring orbit-ring--two"></span>
+            </div>
+            <p>送出需求後，這裡會逐步顯示</p>
+            <ul>
+              <li>購物意圖與受控分類</li>
+              <li>硬過濾前後與混合召回數量</li>
+              <li>clef-flash 的軟偏好評分</li>
+              <li>硬約束覆核與生成依據</li>
+            </ul>
+          </div>
+
+          <div class="inspector-body" id="inspector-body" hidden>
+            <div id="inspector-summary"></div>
+            <ol class="stage-list" id="stage-list"></ol>
+            <div id="inspector-details"></div>
+            <button class="raw-toggle" id="raw-toggle" type="button" aria-expanded="false">
+              <span>查看原始決策 JSON</span>
+              <span class="raw-chevron">⌄</span>
+            </button>
+            <pre class="raw-json" id="raw-json" hidden></pre>
+          </div>
+        </aside>
+      </section>
+
+      <!-- ───────────────────────── Traces ───────────────────────── -->
+      <section class="view view-page" id="view-traces" aria-label="決策紀錄" hidden>
+        <div class="page-head">
+          <div>
+            <span class="eyebrow">RECENT DECISIONS</span>
+            <h1>決策紀錄</h1>
+            <p>每一次對話的意圖、槽位、召回、重排、覆核與延遲都會寫入本機日誌。</p>
+          </div>
+          <button class="ghost-btn" id="refresh-traces" type="button">重新整理</button>
+        </div>
+        <div class="stat-grid" id="trace-stats"></div>
+        <div class="trace-list" id="trace-list"></div>
+      </section>
+
+      <!-- ───────────────────────── Evaluation ───────────────────────── -->
+      <section class="view view-page" id="view-eval" aria-label="離線評估" hidden>
+        <div class="page-head">
+          <div>
+            <span class="eyebrow">OFFLINE EVALUATION</span>
+            <h1>離線評估</h1>
+            <p>用標註案例檢查意圖、槽位、硬過濾、召回與重排。數字誠實標明樣本數與執行時間。</p>
+          </div>
+          <button class="ghost-btn" id="refresh-eval" type="button">重新整理</button>
+        </div>
+        <div id="eval-content"></div>
+      </section>
+    </main>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
