@@ -19,6 +19,7 @@ const MODE_META = {
   clarify_intent: { label: '確認意圖', className: 'mode-badge--clarify_intent' },
   no_intent: { label: '非購物對話', className: 'mode-badge--no_intent' },
   unsupported: { label: '未支援品類', className: 'mode-badge--unsupported' },
+  feedback: { label: '回饋', className: 'mode-badge--feedback' },
 };
 
 const STAGES = [
@@ -659,7 +660,7 @@ function startInspector() {
     </div>
     <div class="intent-box">
       <div class="intent-top">
-        <span class="intent-label">購物意圖</span>
+        <span class="intent-label">購物意圖機率</span>
         <span class="intent-value">—</span>
       </div>
       <div class="meter"><i style="width:0%"></i></div>
@@ -710,8 +711,25 @@ function renderInspectorFinal(result) {
   els.traceId.textContent = result.traceId ? result.traceId.slice(0, 8) : '—';
   els.traceId.title = result.traceId || '';
   els.rawJson.textContent = JSON.stringify(decision, null, 2);
-  const modesWithoutNeeds = ['no_intent', 'clarify_intent'];
+  const modesWithoutNeeds = ['no_intent', 'clarify_intent', 'feedback'];
   const showIntent = intent && Number.isFinite(Number(intent.probability));
+  const intentThreshold = Number(intent?.threshold) || 0.55;
+  const feedbackOverride = Boolean(intent?.feedbackOverride);
+  const effectiveShopping = intent?.effective === undefined
+    ? Boolean(intent && Number(intent.probability) >= intentThreshold)
+    : intent.effective === true;
+  const intentMeterClass = feedbackOverride ? 'meter--muted' : effectiveShopping ? 'meter--green' : '';
+  let intentNote = `clef-flash noul · 門檻 ${pct(intentThreshold)}`;
+  if (feedbackOverride) {
+    intentNote = `clef-flash noul ${pct(intent.probability)} · 偵測到回饋／情緒訊息，規則覆寫為不進入購物流程`;
+  } else if (intent?.reason === 'uncertain' || result.mode === 'clarify_intent') {
+    intentNote += ' · 介於門檻之間，先確認';
+  } else if (effectiveShopping) {
+    intentNote += ' · 已達門檻，進入購物流程';
+  } else {
+    intentNote += ' · 低於門檻，不進入購物流程';
+  }
+  if (intent?.usedFallback) intentNote += ' · 已使用關鍵詞備援';
   const hardChips = hard.map((item) => chip(item.label, item.value, item.kind === 'exclude' ? 'exclude' : 'hard')).join('');
   const softChips = soft.map((item) => {
     const kind = item.kind === 'soft' ? 'soft' : 'soft';
@@ -726,11 +744,11 @@ function renderInspectorFinal(result) {
     ${showIntent ? `
       <div class="intent-box">
         <div class="intent-top">
-          <span class="intent-label">購物意圖${intent.usedFallback ? '（降級判定）' : ''}</span>
+          <span class="intent-label">購物意圖機率${intent.usedFallback ? '（降級判定）' : ''}</span>
           <span class="intent-value">${pct(intent.probability)}</span>
         </div>
-        <div class="meter ${intent.probability >= (intent.threshold || 0.55) ? 'meter--green' : ''}"><i style="width:${Math.max(2, Math.round(intent.probability * 100))}%"></i></div>
-        <p class="intent-sub">clef-flash noul · 閾值 ${pct(intent.threshold || 0.55)}${intent.usedFallback ? ' · 已使用關鍵詞備援' : ''}</p>
+        <div class="meter ${intentMeterClass}"><i style="width:${Math.max(2, Math.round(intent.probability * 100))}%"></i></div>
+        <p class="intent-sub">${escapeHtml(intentNote)}</p>
       </div>` : ''}`;
   if (needs && !modesWithoutNeeds.includes(result.mode)) {
     summary += `

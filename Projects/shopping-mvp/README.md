@@ -70,7 +70,7 @@ CHAT_MODEL=qwen3.5:9b node server.js
 - **SQLite 商品層**：`data/shopping.db` 的 `products` 表，42 個科技商品；商品表結構與範例 SQL 見 [`data/schema.sql`](data/schema.sql)。
 - **全部商品都是科技類**：筆電、手機、耳機、智慧手錶、平板，共 5 類。
 - **真實科技品牌與型號**：Apple、ASUS、Acer、Dell、Lenovo、HP、MSI、Razer、Microsoft、Samsung、Google、Sony、Xiaomi、Bose、Sennheiser、Anker、Marshall、Garmin、Amazfit。沒有虛構的品牌或商店名；程式只自稱 Shopping MVP。
-- **購物意圖判定**：clef-flash `noul`，低信心先確認，非購物走導引。
+- **購物意圖判定**：clef-flash `noul`，低信心先確認，非購物走導引；純回饋／情緒訊息（例如「我不喜歡這」「太貴了」）由規則判定為 `feedback`，不進入購物流程。
 - **需求槽位抽取**：qwen3.5:9b 以 JSON Schema 抽取品類、預算、數量、產地、受控偏好、場景、對象、顏色、排除條件；clef-flash `choice` 對品類、產地、對象、主要場景做受控分類。
 - **規則校驗**：只保留使用者明確提到的偏好、場景、必要功能與目標對象（例如「商務筆電」不會被當成「商務人士」），避免模型過度推論。
 - **澄清策略**：缺品類、或只有品類而沒有預算／用途／偏好時先追問；chips 可直接點選。
@@ -179,6 +179,7 @@ VALUES ('laptop-11', 'My New Laptop', 'ASUS', 'laptop', 41900, 8, '台灣', '["q
 
 - `noul` state 包含最近對話、當前訊息、是否正在等待澄清與上一輪需求摘要。
 - 意圖 < 0.32 → 非購物；0.32–0.55 → 先確認；≥ 0.55 → 進入流程。
+- **不因「正在等待澄清」而降低門檻**：17% 就是未達 55%，不會被當成購物意圖。純回饋／情緒訊息（例如「我不喜歡這」「我不喜歡你」「太貴了」「不要這款」）由確定性規則判定為 `feedback`，即使 noul 給出高分也不進入購物流程；但「我不喜歡黑色，想要白色」這類帶有明確新條件的句子仍會進入購物流程。
 - 品類缺失 → 先問品類；只有品類、沒有預算／用途／偏好 → 先問預算與用途。
 - qwen 的自由槽位抽取後，由受控詞表與確定性 parser 做高風險校驗：目標對象、場景、軟偏好、必要功能、正／反產地；避免「商務筆電→商務人士」、「送人→商務人士」、「要中國製被同時放進 not_origin」等錯誤。
 - 意圖或模型失敗時有降級：關鍵詞規則、確定性 parser、模板回答。
@@ -296,7 +297,7 @@ node scripts/evaluate.mjs --limit 16 --stratified --generate
 node --test tests/*.test.mjs
 ```
 
-單元測試不需要 Ollama：涵蓋中文分詞、BM25、SQLite repository 的 seed／SQL 查詢、硬過濾、近似選項原因、確定性 parser、正規化、回答 guard（含候選數量）與 fallback。
+單元測試不需要 Ollama：涵蓋中文分詞、BM25、SQLite repository 的 seed／SQL 查詢、硬過濾、近似選項原因、確定性 parser、正規化、回答 guard（含候選數量）、意圖門檻／回饋規則與 fallback。
 
 手動／Playwright 煙霧測試（需要 Ollama 模型）：科技筆電推薦、Qwen 面板收合與展開、追問後補預算、非購物訊息、無完全匹配＋放寬條件、決策紀錄與評估頁。
 

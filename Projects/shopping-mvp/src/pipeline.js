@@ -12,6 +12,7 @@ import { fallbackAnswer, generateAnswer } from './generation.js';
 import { systemOne } from './ollama.js';
 import { scoreCandidates, verifyHardConstraints } from './scoring.js';
 import { extractNeeds, needsSearchQuery } from './slots.js';
+import { isPureFeedback, resolveIntentDecision } from './intent.js';
 import {
   CATEGORIES,
   HARD_FEATURES,
@@ -163,6 +164,12 @@ export class ShoppingPipeline {
       session.need = result.decision.needs;
       session.clarifyRounds = 0;
       session.awaitingClarification = false;
+    } else if (['feedback', 'no_intent'].includes(result.mode)) {
+      // Keep the last structured need for context, but do not leave the session
+      // waiting for an answer the user never gave. This also stops an unrelated
+      // message from priming the next turn as a clarification reply.
+      session.awaitingClarification = false;
+      session.clarifyRounds = 0;
     }
     await this.sessions.save(session);
     return { ...result, sessionId: session.id };
@@ -187,6 +194,7 @@ export class ShoppingPipeline {
     let needs = null;
     const catalogProducts = this.products;
     const qwenOutput = { extraction: null, generation: null };
+    const pureFeedback = isPureFeedback(message);
     let stageIndex = 0;
     const emit = (event) => {
       try {
@@ -264,10 +272,10 @@ export class ShoppingPipeline {
           shopping_intent: {
             type: 'noul',
             instructions:
-              'Is the user expressing, continuing or refining a shopping intent? Answer true when the user wants to buy, find, compare or choose a product, or when they are answering the assistant about an active shopping request. Answer false for greetings, thanks, complaints, order/returns/support questions and unrelated chat.',
+              'Is the user expressing, continuing or refining a shopping intent? Answer true when the user wants to buy, find, compare or choose a product, or when they are answering the assistant about an active shopping request. Answer false for greetings, thanks, complaints, feedback about the assistant or a previous recommendation, insults, order/returns/support questions and unrelated chat.',
             criteria: {
               true: 'The user wants to buy, find or narrow down a product.',
-              false: 'The user is chatting, asking for support after purchase, or talking about something unrelated to shopping.',
+              false: 'The user is giving feedback or criticism, insulting the assistant, chatting, asking for support after purchase, or talking about something unrelated to shopping. A bare reaction such as "我不喜歡這" or "我不喜歡你" is feedback, not a shopping request.',
             },
           },
         },
@@ -286,18 +294,41 @@ export class ShoppingPipeline {
       errors.push(`購物意圖判定降級：${intent.error}`);
     }
     timings.intentMs = Date.now() - intentStarted;
-    const shopping = intent.probability >= intent.threshold
-      || (awaitingClarification && intent.probability >= 0.15);
-    const maybeShopping = !shopping && intent.probability >= config.thresholds.maybeIntent;
+    const intentDecision = resolveIntentDecision({
+      probability: intent.probability,
+      threshold: intent.threshold,
+      maybeThreshold: config.thresholds.maybeIntent,
+      feedback: pureFeedback,
+    });
+    intent = {
+      ...intent,
+      feedbackOverride: pureFeedback,
+      effective: intentDecision.effective,
+      reason: intentDecision.reason,
+      mode: intentDecision.mode,
+    };
+    const shopping = intentDecision.shopping;
+    const maybeShopping = intentDecision.maybe;
     emit({
       stage: 'intent',
       status: intent.usedFallback ? 'fallback' : 'done',
       ms: timings.intentMs,
-      summary: `購物意圖 ${Math.round(intent.probability * 100)}%（${shopping ? '是' : maybeShopping ? '不確定' : '否'}）`,
+      summary: pureFeedback
+        ? `回饋／情緒訊息（clef ${Math.round(intent.probability * 100)}%，不進入購物）`
+        : `購物意圖 ${Math.round(intent.probability * 100)}%（${shopping ? '是' : maybeShopping ? '不確定' : '否'}）`,
     });
     stageIndex = 1;
 
     if (!shopping) {
+      if (pureFeedback) {
+        emit({ stage: 'clarify', status: 'done', summary: '收到回饋，不進入購物流程' });
+        return finalize({
+          mode: 'feedback',
+          message: '了解，謝謝你的回饋。如果你想繼續找，可以告訴我你不喜歡的地方（例如價格、外型、功能或品牌），我再幫你重新挑選。',
+          quickReplies: [],
+          intent,
+        });
+      }
       if (maybeShopping) {
         emit({ stage: 'clarify', status: 'done', summary: '意圖不確定，先確認' });
         return finalize({

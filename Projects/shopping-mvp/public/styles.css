@@ -1575,6 +1575,7 @@ a {
 .mode-badge--clarify, .mode-badge--clarify_intent { background: var(--blue-soft); color: var(--blue); }
 .mode-badge--no_intent { background: #e9e5dc; color: #6e675b; }
 .mode-badge--unsupported { background: #eee2d8; color: #885330; }
+.mode-badge--feedback { background: #efe6ee; color: #6d4a67; }
 
 .trace-total {
   font-family: var(--mono);
@@ -1635,6 +1636,10 @@ a {
 
 .meter.meter--green > i {
   background: linear-gradient(90deg, #8dbb9f, var(--green));
+}
+
+.meter.meter--muted > i {
+  background: linear-gradient(90deg, #c8b8a1, #9a876e);
 }
 
 .section-label {
