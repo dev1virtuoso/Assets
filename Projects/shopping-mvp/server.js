@@ -5,6 +5,13 @@ import { fileURLToPath } from 'node:url';
 import { config, ROOT } from './src/config.js';
 import { getHealth } from './src/ollama.js';
 import { ProductRepository } from './src/database.js';
+import {
+  AnalyticsError,
+  AnalyticsRepository,
+  isValidVisitorId,
+  PROFILE_OPTIONS,
+  regionLabel,
+} from './src/analytics.js';
 import { HybridRetriever } from './src/retrieval.js';
 import { SessionStore } from './src/sessions.js';
 import { ShoppingPipeline } from './src/pipeline.js';
@@ -76,6 +83,47 @@ function safeLimit(value, fallback) {
   const number = Number(value);
   if (!Number.isFinite(number)) return fallback;
   return Math.min(500, Math.max(1, Math.trunc(number)));
+}
+
+/**
+ * Coarse region from trusted edge headers only. The raw IP is used transiently
+ * to classify loopback/private networks and is never written to the database.
+ * IP geolocation gives an approximate network location, not nationality.
+ */
+export function coarseRegionFromRequest(req) {
+  const headerNames = [
+    ['cf-ipcountry', 'cloudflare'],
+    ['x-vercel-ip-country', 'vercel'],
+    ['cloudfront-viewer-country', 'cloudfront'],
+    ['x-country-code', 'edge'],
+  ];
+  for (const [header, source] of headerNames) {
+    const value = String(req.headers[header] || '').trim().toUpperCase();
+    if (/^[A-Z]{2}$/.test(value) && value !== 'XX' && value !== 'T1') {
+      return { region: value, source };
+    }
+  }
+  const address = String(req.socket?.remoteAddress || '').replace(/^::ffff:/, '');
+  const isPrivate = address === '::1'
+    || address === 'localhost'
+    || /^127\./.test(address)
+    || /^10\./.test(address)
+    || /^192\.168\./.test(address)
+    || /^172\.(1[6-9]|2\d|3[01])\./.test(address)
+    || /^f[cd][0-9a-f]{2}:/i.test(address)
+    || /^fe80:/i.test(address);
+  return isPrivate
+    ? { region: 'local', source: 'local-network' }
+    : { region: 'unknown', source: 'unresolved' };
+}
+
+function privacyError(res, error) {
+  if (error instanceof AnalyticsError) {
+    const status = error.code === 'ANALYTICS_CONSENT_REQUIRED' ? 403 : 400;
+    json(res, status, { error: error.code, message: error.message });
+    return true;
+  }
+  return false;
 }
 
 function traceFromResult({ result, sessionId, message }) {
@@ -184,6 +232,8 @@ export async function createApp({
   sessions = new SessionStore(),
 } = {}) {
   database.init();
+  const analytics = new AnalyticsRepository(database.db);
+  analytics.purgeExpired(config.analytics.retentionDays);
   const products = database.list();
   if (!retriever) retriever = new HybridRetriever(products);
   await retriever.init();
@@ -263,6 +313,163 @@ export async function createApp({
         return;
       }
 
+      /* ── Consent-gated first-party analytics + privacy centre ─────────── */
+      if (req.method === 'GET' && pathname === '/api/privacy/options') {
+        json(res, 200, {
+          policyVersion: config.analytics.policyVersion,
+          profileOptions: PROFILE_OPTIONS,
+          minCohort: config.analytics.minCohort,
+          retentionDays: config.analytics.retentionDays,
+        });
+        return;
+      }
+
+      if (req.method === 'GET' && pathname === '/api/privacy/me') {
+        const visitorId = url.searchParams.get('visitorId') || '';
+        if (!isValidVisitorId(visitorId)) {
+          json(res, 400, { error: 'INVALID_VISITOR', message: 'Invalid visitor id' });
+          return;
+        }
+        try {
+          json(res, 200, analytics.getSelfData(visitorId));
+        } catch (error) {
+          if (!privacyError(res, error)) throw error;
+        }
+        return;
+      }
+
+      if (req.method === 'GET' && pathname === '/api/privacy/export') {
+        const visitorId = url.searchParams.get('visitorId') || '';
+        if (!isValidVisitorId(visitorId)) {
+          json(res, 400, { error: 'INVALID_VISITOR', message: 'Invalid visitor id' });
+          return;
+        }
+        try {
+          const payload = analytics.getExport(visitorId);
+          const body = JSON.stringify(payload, null, 2);
+          res.writeHead(200, {
+            'Content-Type': 'application/json; charset=utf-8',
+            'Content-Disposition': 'attachment; filename="shopping-mvp-analytics-export.json"',
+            'Content-Length': Buffer.byteLength(body),
+            'Cache-Control': 'no-store',
+          });
+          res.end(body);
+        } catch (error) {
+          if (!privacyError(res, error)) throw error;
+        }
+        return;
+      }
+
+      if (req.method === 'DELETE' && pathname === '/api/privacy/me') {
+        const visitorId = url.searchParams.get('visitorId') || '';
+        if (!isValidVisitorId(visitorId)) {
+          json(res, 400, { error: 'INVALID_VISITOR', message: 'Invalid visitor id' });
+          return;
+        }
+        try {
+          const removed = analytics.deleteVisitor(visitorId);
+          json(res, 200, { deleted: true, removed });
+        } catch (error) {
+          if (!privacyError(res, error)) throw error;
+        }
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/analytics/consent') {
+        const payload = await readBody(req);
+        if (!isValidVisitorId(payload.visitorId) || typeof payload.analytics !== 'boolean') {
+          json(res, 400, { error: 'INVALID_CONSENT', message: 'visitorId and boolean analytics are required' });
+          return;
+        }
+        try {
+          const { region, source } = coarseRegionFromRequest(req);
+          const state = analytics.setConsent({
+            visitorId: payload.visitorId,
+            analytics: payload.analytics,
+            policyVersion: config.analytics.policyVersion,
+            region,
+            regionSource: source,
+          });
+          json(res, 200, state);
+        } catch (error) {
+          if (!privacyError(res, error)) throw error;
+        }
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/analytics/events') {
+        const payload = await readBody(req);
+        if (!isValidVisitorId(payload.visitorId) || !Array.isArray(payload.events)) {
+          json(res, 400, { error: 'INVALID_EVENTS', message: 'visitorId and events[] are required' });
+          return;
+        }
+        if (payload.events.length > config.analytics.maxEventsPerBatch) {
+          json(res, 400, { error: 'TOO_MANY_EVENTS', message: `At most ${config.analytics.maxEventsPerBatch} events per request` });
+          return;
+        }
+        try {
+          const result = analytics.recordEvents(payload.visitorId, payload.events, { maxBatch: config.analytics.maxEventsPerBatch });
+          json(res, 200, result);
+        } catch (error) {
+          if (!privacyError(res, error)) throw error;
+        }
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/analytics/purchases') {
+        const payload = await readBody(req);
+        if (!isValidVisitorId(payload.visitorId) || typeof payload.productId !== 'string') {
+          json(res, 400, { error: 'INVALID_PURCHASE', message: 'visitorId and productId are required' });
+          return;
+        }
+        if (payload.quantity !== undefined && (!Number.isInteger(payload.quantity) || payload.quantity < 1 || payload.quantity > 10)) {
+          json(res, 400, { error: 'INVALID_QUANTITY', message: 'quantity must be an integer from 1 to 10' });
+          return;
+        }
+        try {
+          const purchase = analytics.recordPurchase({
+            visitorId: payload.visitorId,
+            productId: payload.productId,
+            quantity: payload.quantity ?? 1,
+          });
+          json(res, 201, purchase);
+        } catch (error) {
+          if (!privacyError(res, error)) throw error;
+        }
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/privacy/profile') {
+        const payload = await readBody(req);
+        if (!isValidVisitorId(payload.visitorId)) {
+          json(res, 400, { error: 'INVALID_VISITOR', message: 'Invalid visitor id' });
+          return;
+        }
+        try {
+          const profile = analytics.setProfile({
+            visitorId: payload.visitorId,
+            gender: payload.gender,
+            ageGroup: payload.ageGroup,
+            country: payload.country,
+          });
+          json(res, 200, { profile });
+        } catch (error) {
+          if (!privacyError(res, error)) throw error;
+        }
+        return;
+      }
+
+      if (req.method === 'GET' && pathname === '/api/insights') {
+        try {
+          const days = Number(url.searchParams.get('days')) || 30;
+          const insights = analytics.getInsights({ days, minCohort: config.analytics.minCohort });
+          json(res, 200, { ...insights, ipRegionDisclaimer: 'IP 僅用於推估粗略網路地區，不能推斷國籍。', regionLabels: { local: regionLabel('local'), unknown: regionLabel('unknown') } });
+        } catch (error) {
+          if (!privacyError(res, error)) throw error;
+        }
+        return;
+      }
+
       if (req.method === 'POST' && (pathname === '/api/chat' || pathname === '/api/chat/stream')) {
         const payload = await readBody(req);
         const message = String(payload.message || '').trim();
@@ -339,7 +546,7 @@ export async function createApp({
     }
   });
 
-  return { server, pipeline, retriever, sessions, database };
+  return { server, pipeline, retriever, sessions, database, analytics };
 }
 
 async function warmModels() {

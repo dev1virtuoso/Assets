@@ -43,6 +43,12 @@ export const config = {
   decision: {
     timeoutMs: numberFromEnv('DECISION_TIMEOUT_MS', 60000),
   },
+  analytics: {
+    policyVersion: process.env.PRIVACY_POLICY_VERSION || '2026-12-21-v1',
+    retentionDays: numberFromEnv('ANALYTICS_RETENTION_DAYS', 180),
+    minCohort: numberFromEnv('INSIGHTS_K_ANONYMITY', 5),
+    maxEventsPerBatch: 20,
+  },
   data: {
     sessionsDir: path.join(ROOT, 'data', 'sessions'),
     tracesFile: path.join(ROOT, 'data', 'logs', 'traces.ndjson'),

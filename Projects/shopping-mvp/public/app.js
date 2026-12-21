@@ -84,6 +84,17 @@ const state = {
   healthTimer: null,
   traceCache: null,
   evalCache: null,
+  insightsCache: null,
+  insightsDays: 30,
+  analytics: {
+    visitorId: null,
+    consent: null,
+    region: null,
+    regionLabel: null,
+    options: null,
+    self: null,
+    busy: false,
+  },
 };
 
 const els = {
@@ -113,6 +124,12 @@ const els = {
   qwenDrawerBody: $('#qwen-drawer-body'),
   qwenSub: $('#qwen-sub'),
   qwenOutputContent: $('#qwen-output-content'),
+  consentBanner: $('#consent-banner'),
+  privacyModal: $('#privacy-modal'),
+  privacyBody: $('#privacy-body'),
+  privacyClose: $('#privacy-close'),
+  insightsContent: $('#insights-content'),
+  insightsDays: $('#insights-days'),
 };
 
 /* ────────────────────────────── Small helpers ───────────────────────────── */
@@ -234,6 +251,7 @@ function switchView(view) {
   });
   if (view === 'traces') loadTraces();
   if (view === 'eval') loadEval();
+  if (view === 'insights') loadInsights();
 }
 
 /* ────────────────────────────── Chat stream ─────────────────────────────── */
@@ -515,6 +533,8 @@ function appendAssistantMessage(result) {
       ${productsHtml}
     </div>`;
   els.messages.append(element);
+  trackProductImpressions(products);
+  refreshPurchaseButtons();
 }
 
 /* ────────────────────────────── Product cards ───────────────────────────── */
@@ -577,7 +597,10 @@ function productCard(product) {
             <strong>尚未符合</strong>
             <ul>${product.unmet.map((item) => `<li>${escapeHtml(item.detail || item.label)}</li>`).join('')}</ul>
           </div>` : ''}
-        <button class="card-detail-toggle" type="button" aria-expanded="false">查看完整證據</button>
+        <div class="card-action-row">
+          <button class="card-detail-toggle" type="button" aria-expanded="false">查看完整證據</button>
+          <button class="record-purchase-btn" type="button" data-purchase-id="${escapeHtml(product.id)}" hidden>記錄購買（Demo）</button>
+        </div>
         <div class="card-detail" hidden>
           <p>${escapeHtml(product.description || '')}</p>
           ${specGrid(product.specs)}
@@ -625,6 +648,11 @@ function handleMessagesClick(event) {
     sendMessage(quick.dataset.reply || quick.textContent);
     return;
   }
+  const purchase = event.target.closest('.record-purchase-btn');
+  if (purchase) {
+    void recordDemoPurchase(purchase);
+    return;
+  }
   const toggle = event.target.closest('.card-detail-toggle');
   if (toggle) {
     const card = toggle.closest('.product-card');
@@ -634,6 +662,10 @@ function handleMessagesClick(event) {
     card.classList.toggle('is-open', willOpen);
     toggle.setAttribute('aria-expanded', String(willOpen));
     toggle.textContent = willOpen ? '收起完整證據' : '查看完整證據';
+    if (willOpen && state.analytics.consent === true && !card.dataset.viewTracked) {
+      card.dataset.viewTracked = '1';
+      trackProductEvent('product_view', card.dataset.productId);
+    }
   }
 }
 
@@ -862,6 +894,524 @@ function resetChat() {
   els.input.focus();
 }
 
+/* ────────────────────── Privacy consent & visitor analytics ─────────────── */
+
+const VISITOR_STORAGE_KEY = 'shoppingMvpVisitorId';
+const CONSENT_STORAGE_KEY = 'shoppingMvpAnalyticsConsent';
+
+function storageGet(key) {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function storageSet(key, value) {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // Private mode or storage disabled: analytics consent simply cannot persist.
+  }
+}
+
+function storageRemove(key) {
+  try {
+    localStorage.removeItem(key);
+  } catch {
+    // ignore
+  }
+}
+
+function getOrCreateVisitorId() {
+  let visitorId = storageGet(VISITOR_STORAGE_KEY);
+  if (!visitorId || !/^[a-zA-Z0-9_-]{8,80}$/.test(visitorId)) {
+    visitorId = makeId();
+    storageSet(VISITOR_STORAGE_KEY, visitorId);
+  }
+  return visitorId;
+}
+
+function showConsentBanner() {
+  if (els.consentBanner) els.consentBanner.hidden = false;
+}
+
+function hideConsentBanner() {
+  if (els.consentBanner) els.consentBanner.hidden = true;
+}
+
+function isPrivacyOpen() {
+  return Boolean(els.privacyModal && !els.privacyModal.hidden);
+}
+
+async function loadPrivacyOptions() {
+  if (state.analytics.options) return state.analytics.options;
+  try {
+    const response = await fetch('/api/privacy/options', { cache: 'no-store' });
+    const payload = await response.json();
+    if (!response.ok) throw new Error(payload.error || '隱私選項載入失敗');
+    state.analytics.options = payload;
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
+async function initAnalytics() {
+  state.analytics.visitorId = getOrCreateVisitorId();
+  const stored = storageGet(CONSENT_STORAGE_KEY);
+  state.analytics.consent = stored === 'granted' ? true : stored === 'denied' ? false : null;
+  void loadPrivacyOptions();
+  if (state.analytics.consent === null) {
+    showConsentBanner();
+    return;
+  }
+  hideConsentBanner();
+  refreshPurchaseButtons();
+  if (state.analytics.consent !== true) return;
+  try {
+    const response = await fetch(`/api/privacy/me?visitorId=${encodeURIComponent(state.analytics.visitorId)}`, { cache: 'no-store' });
+    if (!response.ok) return;
+    const self = await response.json();
+    if (!self.analyticsConsent) {
+      // Server has no active consent for this browser id (for example, data was cleared).
+      state.analytics.consent = null;
+      storageRemove(CONSENT_STORAGE_KEY);
+      refreshPurchaseButtons();
+      showConsentBanner();
+      return;
+    }
+    state.analytics.self = self;
+    state.analytics.region = self.ipRegion || null;
+    state.analytics.regionLabel = self.ipRegionLabel || null;
+  } catch {
+    // Keep local state; tracking requests will simply fail silently while offline.
+  }
+}
+
+function refreshPurchaseButtons() {
+  const granted = state.analytics.consent === true;
+  $$('.record-purchase-btn').forEach((button) => {
+    button.hidden = !granted;
+  });
+}
+
+async function setAnalyticsConsent(granted) {
+  if (state.analytics.busy) return;
+  if (!granted && state.analytics.consent !== true) {
+    // First-time refusal: no analytics record is sent to the server at all.
+    state.analytics.consent = false;
+    storageSet(CONSENT_STORAGE_KEY, 'denied');
+    hideConsentBanner();
+    refreshPurchaseButtons();
+    toast('已選擇只保留必要功能，不會記錄分析事件。');
+    if (isPrivacyOpen()) await refreshPrivacyData();
+    return;
+  }
+  state.analytics.busy = true;
+  try {
+    const response = await fetch('/api/analytics/consent', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ visitorId: state.analytics.visitorId, analytics: granted }),
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(payload.message || '無法更新同意狀態');
+    state.analytics.consent = granted;
+    storageSet(CONSENT_STORAGE_KEY, granted ? 'granted' : 'denied');
+    state.analytics.region = granted ? payload.ipRegion : null;
+    state.analytics.regionLabel = granted ? payload.ipRegionLabel : null;
+    hideConsentBanner();
+    refreshPurchaseButtons();
+    toast(granted
+      ? '已允許分析資料；你可以隨時在「隱私」撤回。'
+      : '已撤回分析同意，未來不會再記錄新的分析事件。');
+    if (isPrivacyOpen()) await refreshPrivacyData();
+  } catch (error) {
+    toast(error?.message || '無法更新同意狀態，請稍後再試。');
+  } finally {
+    state.analytics.busy = false;
+  }
+}
+
+function trackProductEvent(type, productId) {
+  if (state.analytics.consent !== true || !productId) return;
+  fetch('/api/analytics/events', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    keepalive: true,
+    body: JSON.stringify({
+      visitorId: state.analytics.visitorId,
+      events: [{ type, productId }],
+    }),
+  }).catch(() => {});
+}
+
+function trackProductImpressions(products) {
+  if (state.analytics.consent !== true) return;
+  const events = (products || [])
+    .filter((product) => product && product.id)
+    .map((product) => ({ type: 'product_impression', productId: product.id }));
+  if (!events.length) return;
+  fetch('/api/analytics/events', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    keepalive: true,
+    body: JSON.stringify({ visitorId: state.analytics.visitorId, events }),
+  }).catch(() => {});
+}
+
+async function recordDemoPurchase(button) {
+  if (state.analytics.consent !== true) {
+    toast('請先在「隱私」允許分析資料，才能記錄 Demo 購買。');
+    return;
+  }
+  if (button.disabled) return;
+  const productId = button.dataset.purchaseId;
+  const productName = button.closest('.product-card')?.querySelector('.product-name')?.textContent || productId;
+  const originalText = button.textContent;
+  button.disabled = true;
+  button.textContent = '記錄中…';
+  try {
+    const response = await fetch('/api/analytics/purchases', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ visitorId: state.analytics.visitorId, productId, quantity: 1 }),
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(payload.message || payload.error || '無法記錄購買');
+    button.textContent = '已記錄購買 ✓';
+    button.classList.add('is-recorded');
+    toast(`已記錄 Demo 購買：${productName}`);
+    if (isPrivacyOpen()) await refreshPrivacyData();
+  } catch (error) {
+    button.disabled = false;
+    button.textContent = originalText;
+    toast(error?.message || '無法記錄購買，請稍後再試。');
+  }
+}
+
+function profileSelect(id, options, current, disabled) {
+  const choices = [{ value: '', label: '不透露' }, ...(options || [])]
+    .map((option) => `<option value="${escapeHtml(option.value)}" ${String(current || '') === String(option.value) ? 'selected' : ''}>${escapeHtml(option.label)}</option>`)
+    .join('');
+  return `<select id="${id}" ${disabled ? 'disabled' : ''}>${choices}</select>`;
+}
+
+function privacyHistoryList(items, kind) {
+  if (!items || !items.length) return '<p class="privacy-muted">尚無紀錄。</p>';
+  const rows = items.slice(0, 6).map((item) => {
+    const name = item.name || item.productId || '商品';
+    const when = formatDate(kind === 'view' ? item.viewedAt : item.purchasedAt);
+    const extra = kind === 'purchase'
+      ? `${formatTWD(item.unitPrice)} × ${escapeHtml(item.quantity)}`
+      : [item.brand, item.category ? (CATEGORY_META[item.category]?.label || item.category) : ''].filter(Boolean).join(' · ');
+    return `<li class="privacy-history-row"><span class="privacy-history-name">${escapeHtml(name)}</span><span class="privacy-history-meta">${escapeHtml(extra)} · ${escapeHtml(when)}</span></li>`;
+  }).join('');
+  const more = items.length > 6 ? `<p class="privacy-muted">共 ${items.length} 筆，僅顯示最近 6 筆；完整資料可下載匯出檔。</p>` : '';
+  return `<ul class="privacy-history">${rows}</ul>${more}`;
+}
+
+function renderPrivacyModal() {
+  if (!els.privacyBody) return;
+  const options = state.analytics.options;
+  const self = state.analytics.self;
+  if (!options) {
+    els.privacyBody.innerHTML = '<div class="empty-state">目前無法讀取隱私選項，請稍後再試。</div>';
+    return;
+  }
+  if (!self && state.analytics.loadError) {
+    els.privacyBody.innerHTML = `<div class="empty-state">無法讀取你的資料：${escapeHtml(state.analytics.loadError)}</div>`;
+    return;
+  }
+  const granted = state.analytics.consent === true;
+  const decided = state.analytics.consent !== null;
+  const statusLabel = !decided ? '尚未選擇' : granted ? '分析已開啟' : '只保留必要功能';
+  const statusTone = granted ? 'is-on' : decided ? 'is-off' : 'is-undecided';
+  const profile = self?.profile || { gender: null, ageGroup: null, country: null };
+  const counts = self?.counts || { impressions: 0, views: 0, purchases: 0, units: 0, revenue: 0 };
+  const profileOptions = options.profileOptions || {};
+  const disabled = granted ? '' : 'disabled';
+  const actionButtons = granted
+    ? '<button type="button" class="privacy-action-btn privacy-action-btn--secondary" data-privacy-action="withdraw">撤回分析同意</button>'
+    : `<button type="button" class="privacy-action-btn privacy-action-btn--primary" data-privacy-action="allow">允許分析</button>${!decided ? '<button type="button" class="privacy-action-btn privacy-action-btn--secondary" data-privacy-action="decline">只保留必要功能</button>' : ''}`;
+  els.privacyBody.innerHTML = `
+    <div class="privacy-status ${statusTone}">
+      <div>
+        <span class="privacy-state-pill">${statusLabel}</span>
+        <p>${granted ? '你已明確同意收集第一方商品互動與 Demo 購買紀錄，用於商家聚合洞察。' : '目前只使用購物對話需要的功能；不會寫入分析事件。'}</p>
+      </div>
+      <div class="privacy-actions">${actionButtons}</div>
+    </div>
+
+    <div class="privacy-notice">
+      <strong>我們刻意不收集什麼</strong>
+      <p>不會儲存原始 IP，也不會用 IP 推斷國籍。IP 只在同意時用來推估粗略網路地區（例如國家代碼或「本機／未知」）。性別、年齡層與國家／地區只由你自願自填，所有欄位都可以不透露；我們也不會用瀏覽行為推測這些資料。</p>
+    </div>
+
+    <section class="privacy-section">
+      <h3>可選的自填資料</h3>
+      <p class="privacy-muted">只有在你允許分析時才能儲存。這些資料會用於商家的人口統計，低於 ${options.minCohort} 人的分組不會顯示。</p>
+      <div class="privacy-form">
+        <label>性別${profileSelect('privacy-gender', profileOptions.gender, profile.gender, !granted)}</label>
+        <label>年齡層${profileSelect('privacy-age', profileOptions.ageGroup, profile.ageGroup, !granted)}</label>
+        <label>國家／地區${profileSelect('privacy-country', profileOptions.country, profile.country, !granted)}</label>
+      </div>
+      <div class="privacy-form-actions">
+        <button type="button" class="privacy-action-btn privacy-action-btn--primary" data-privacy-action="save-profile" ${disabled}>儲存自填資料</button>
+        <span class="privacy-muted">IP 推測地區：${escapeHtml(self?.ipRegionLabel || '未推測')} <em>（僅粗略地區，不是國籍）</em></span>
+      </div>
+    </section>
+
+    <section class="privacy-section">
+      <h3>你的分析資料</h3>
+      <div class="privacy-counts">
+        <div><b>${counts.impressions}</b><span>商品曝光</span></div>
+        <div><b>${counts.views}</b><span>商品查看</span></div>
+        <div><b>${counts.purchases}</b><span>Demo 購買</span></div>
+        <div><b>${formatTWD(counts.revenue)}</b><span>累計金額</span></div>
+      </div>
+      <div class="privacy-history-columns">
+        <div>
+          <h4>觀看紀錄</h4>
+          ${privacyHistoryList(self?.recentViews || [], 'view')}
+        </div>
+        <div>
+          <h4>購買紀錄（Demo）</h4>
+          ${privacyHistoryList(self?.purchases || [], 'purchase')}
+        </div>
+      </div>
+    </section>
+
+    <section class="privacy-section">
+      <h3>你的資料權利</h3>
+      <p class="privacy-muted">你可以下載自己的分析資料，或要求刪除。刪除會移除：商品曝光／查看、Demo 購買、自填資料、IP 推測地區與同意紀錄。此操作只針對分析資料，不會刪除本機的對話內容與模型決策日誌。</p>
+      <div class="privacy-rights-actions">
+        <button type="button" class="privacy-action-btn privacy-action-btn--secondary" data-privacy-action="export">下載我的分析資料</button>
+        <button type="button" class="privacy-action-btn privacy-action-btn--danger" data-privacy-action="delete">刪除我的分析資料</button>
+      </div>
+      <p class="privacy-footnote">事件與 Demo 購買紀錄會在 ${escapeHtml(options.retentionDays)} 天後清除。同意政策版本：${escapeHtml(options.policyVersion)}。商家洞察只顯示聚合資料，不提供個人明細或原始 IP。</p>
+    </section>`;
+}
+
+async function refreshPrivacyData() {
+  state.analytics.loadError = null;
+  try {
+    const response = await fetch(`/api/privacy/me?visitorId=${encodeURIComponent(state.analytics.visitorId)}`, { cache: 'no-store' });
+    const self = await response.json();
+    if (!response.ok) throw new Error(self.message || self.error || '讀取失敗');
+    state.analytics.self = self;
+    // Keep the browser consent flag in sync with the server authoritatively when a record exists.
+    if (self.known && Boolean(self.analyticsConsent) !== (state.analytics.consent === true)) {
+      state.analytics.consent = Boolean(self.analyticsConsent);
+      storageSet(CONSENT_STORAGE_KEY, state.analytics.consent ? 'granted' : 'denied');
+      refreshPurchaseButtons();
+    }
+    if (self.ipRegion) state.analytics.region = self.ipRegion;
+    state.analytics.regionLabel = self.ipRegionLabel || null;
+  } catch (error) {
+    state.analytics.loadError = error?.message || '讀取失敗';
+  }
+  if (isPrivacyOpen()) renderPrivacyModal();
+}
+
+async function openPrivacyModal() {
+  if (!els.privacyModal) return;
+  state.analytics.self = state.analytics.self || null;
+  els.privacyModal.hidden = false;
+  els.privacyBody.innerHTML = '<div class="empty-state">正在讀取你的資料…</div>';
+  const panel = els.privacyModal.querySelector('.modal-panel');
+  panel?.focus();
+  await loadPrivacyOptions();
+  await refreshPrivacyData();
+}
+
+function closePrivacyModal() {
+  if (!els.privacyModal) return;
+  els.privacyModal.hidden = true;
+  $('#privacy-open')?.focus();
+}
+
+async function savePrivacyProfile() {
+  if (state.analytics.consent !== true) {
+    toast('請先允許分析，再儲存自填資料。');
+    return;
+  }
+  try {
+    const response = await fetch('/api/privacy/profile', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        visitorId: state.analytics.visitorId,
+        gender: $('#privacy-gender')?.value || '',
+        ageGroup: $('#privacy-age')?.value || '',
+        country: $('#privacy-country')?.value || '',
+      }),
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(payload.message || payload.error || '儲存失敗');
+    toast('已儲存自填資料。');
+    await refreshPrivacyData();
+  } catch (error) {
+    toast(error?.message || '無法儲存自填資料。');
+  }
+}
+
+async function exportPrivacyData() {
+  try {
+    const response = await fetch(`/api/privacy/export?visitorId=${encodeURIComponent(state.analytics.visitorId)}`, { cache: 'no-store' });
+    if (!response.ok) throw new Error('無法匯出資料');
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = 'shopping-mvp-analytics-export.json';
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    URL.revokeObjectURL(url);
+    toast('已下載你的分析資料匯出檔。');
+  } catch (error) {
+    toast(error?.message || '無法匯出資料。');
+  }
+}
+
+async function deletePrivacyData() {
+  if (!window.confirm('確定要刪除所有分析資料嗎？這會移除商品曝光／查看、Demo 購買、自填資料、IP 推測地區與同意紀錄，且無法復原。')) return;
+  try {
+    const response = await fetch(`/api/privacy/me?visitorId=${encodeURIComponent(state.analytics.visitorId)}`, { method: 'DELETE' });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(payload.message || '刪除失敗');
+    state.analytics.self = null;
+    state.analytics.consent = false;
+    state.analytics.region = null;
+    state.analytics.regionLabel = null;
+    storageSet(CONSENT_STORAGE_KEY, 'denied');
+    hideConsentBanner();
+    refreshPurchaseButtons();
+    closePrivacyModal();
+    toast('已刪除分析資料。');
+  } catch (error) {
+    toast(error?.message || '無法刪除資料。');
+  }
+}
+
+async function handlePrivacyAction(event) {
+  const button = event.target.closest('[data-privacy-action]');
+  if (!button || button.disabled) return;
+  const action = button.dataset.privacyAction;
+  if (action === 'allow') await setAnalyticsConsent(true);
+  else if (action === 'withdraw' || action === 'decline') await setAnalyticsConsent(false);
+  else if (action === 'save-profile') await savePrivacyProfile();
+  else if (action === 'export') await exportPrivacyData();
+  else if (action === 'delete') await deletePrivacyData();
+}
+
+/* ──────────────────────── Merchant insights view ─────────────────────────── */
+
+function insightBars(dist, emptyText) {
+  const buckets = dist?.buckets || [];
+  if (!buckets.length) {
+    const suppressed = dist?.suppressedBuckets ? `（已隱藏 ${dist.suppressedBuckets} 個小樣本分組）` : '';
+    return `<p class="insight-empty">${escapeHtml(emptyText || `未達 ${dist?.minCohort || state.analytics.options?.minCohort || 5} 人門檻或尚無資料`)}${escapeHtml(suppressed)}</p>`;
+  }
+  const max = Math.max(...buckets.map((bucket) => Number(bucket.count) || 0), 1);
+  return `<div class="insight-bars">${buckets.map((bucket) => `
+    <div class="insight-bar-row">
+      <span class="insight-bar-label">${escapeHtml(bucket.label || bucket.value)}</span>
+      <span class="insight-bar-track"><i style="width:${Math.max(4, Math.round((Number(bucket.count) / max) * 100))}%"></i></span>
+      <span class="insight-bar-count">${Number(bucket.count).toLocaleString('zh-TW')}</span>
+    </div>`).join('')}</div>`;
+}
+
+function renderInsights(data) {
+  if (!els.insightsContent) return;
+  const totals = data.totals || {};
+  const k = data.minCohort || state.analytics.options?.minCohort || 5;
+  const topProducts = data.topProducts || [];
+  const categories = data.categories || [];
+  const productRows = topProducts.map((product, index) => `
+    <tr>
+      <td>${index + 1}. ${escapeHtml(product.name)}<small>${escapeHtml(product.brand)} · ${escapeHtml(CATEGORY_META[product.category]?.label || product.category)}</small></td>
+      <td>${Number(product.impressions || 0).toLocaleString('zh-TW')}</td>
+      <td>${Number(product.views || 0).toLocaleString('zh-TW')}</td>
+      <td>${Number(product.orders || 0).toLocaleString('zh-TW')}</td>
+      <td>${formatTWD(product.revenue || 0)}</td>
+    </tr>`).join('');
+  const categoryHtml = categories.length
+    ? insightBars({ buckets: categories.map((category) => ({
+        label: CATEGORY_META[category.category]?.label || category.category,
+        count: category.views,
+      })), minCohort: 0 })
+    : '<p class="insight-empty">尚無品類互動資料。</p>';
+  const statItems = [
+    ['活躍訪客', Number(totals.activeVisitors || 0).toLocaleString('zh-TW'), `近 ${data.periodDays} 天有互動`],
+    ['同意訪客', Number(totals.consentedVisitors || 0).toLocaleString('zh-TW'), '目前同意分析'],
+    ['商品曝光', Number(totals.impressions || 0).toLocaleString('zh-TW'), '推薦卡片出現次數'],
+    ['商品查看', Number(totals.views || 0).toLocaleString('zh-TW'), '展開完整證據次數'],
+    ['Demo 購買', Number(totals.orders || 0).toLocaleString('zh-TW'), `共 ${Number(totals.units || 0).toLocaleString('zh-TW')} 件`],
+    ['營收', formatTWD(totals.revenue || 0), '以標價計算的 Demo 金額'],
+    ['查看 → 購買', pct(Number(totals.purchaseRate) || 0), `曝光 → 查看 ${pct(Number(totals.viewRate) || 0)}`],
+  ];
+  const empty = !Number(totals.activeVisitors) && !topProducts.length;
+  els.insightsContent.innerHTML = `
+    <div class="stat-grid">${statItems.map(([label, value, sub]) => `
+      <div class="stat-card insight-stat">
+        <span class="stat-label">${escapeHtml(label)}</span>
+        <span class="stat-value">${escapeHtml(value)}</span>
+        <span class="stat-sub">${escapeHtml(sub)}</span>
+      </div>`).join('')}</div>
+    ${empty ? '<div class="empty-state insight-empty-state"><strong>還沒有可顯示的資料</strong>開啟分析同意並與商品卡片互動後，這裡會出現聚合洞察。不同意分析的使用者仍可正常使用購物對話。</div>' : ''}
+    <div class="eval-panel insight-note">
+      <p><strong>隱私優先的聚合規則：</strong>只納入目前仍同意分析的訪客；撤回同意者不再計入。自填人口統計與 IP 粗略地區的每個分組至少需要 ${escapeHtml(k)} 位訪客才會顯示，低於門檻的分組會被隱藏。沒有個人明細、沒有原始 IP、沒有原始對話文字。</p>
+    </div>
+    <div class="insight-columns">
+      <section class="eval-panel">
+        <h2>熱門商品</h2>
+        ${productRows ? `<div class="insight-table-wrap"><table class="eval-table insight-table">
+          <thead><tr><th>商品</th><th>曝光</th><th>查看</th><th>購買</th><th>營收</th></tr></thead>
+          <tbody>${productRows}</tbody>
+        </table></div>` : '<p class="insight-empty">尚無商品互動紀錄。</p>'}
+      </section>
+      <section class="eval-panel">
+        <h2>品類表現</h2>
+        <p class="insight-panel-sub">依商品查看次數排序</p>
+        ${categoryHtml}
+      </section>
+    </div>
+    <section class="eval-panel">
+      <h2>自填人口統計</h2>
+      <p class="insight-panel-sub">以下只使用使用者自願填寫的資料，不會由 IP 或瀏覽紀錄推論。低於 ${escapeHtml(k)} 人的分組不顯示。</p>
+      <div class="demographics-grid">
+        <div><h3>性別</h3>${insightBars(data.demographics?.gender, '尚無足夠的自填性別資料')}</div>
+        <div><h3>年齡層</h3>${insightBars(data.demographics?.ageGroup, '尚無足夠的自填年齡層資料')}</div>
+        <div><h3>國家／地區</h3>${insightBars(data.demographics?.country, '尚無足夠的自填國家／地區資料')}</div>
+      </div>
+    </section>
+    <section class="eval-panel">
+      <h2>IP 粗略地區 <span class="insight-tag">不是國籍</span></h2>
+      <p class="insight-panel-sub">${escapeHtml(data.ipRegions?.note || 'IP 僅用於推估粗略網路地區，不能推斷國籍；不儲存原始 IP。')}</p>
+      ${insightBars(data.ipRegions, '尚無足夠的 IP 粗略地區資料')}
+    </section>
+    <p class="eval-footnote">只顯示聚合資料，沒有訪客清單或個別行為。更新時間：${escapeHtml(formatDate(data.generatedAt))}。IP 推測地區可能不準確，不能當成國籍、族裔或語言判定。</p>`;
+}
+
+async function loadInsights() {
+  if (!els.insightsContent) return;
+  const days = Number(els.insightsDays?.value || state.insightsDays || 30);
+  state.insightsDays = days;
+  els.insightsContent.innerHTML = '<div class="empty-state">正在整理聚合資料…</div>';
+  try {
+    const response = await fetch(`/api/insights?days=${days}`, { cache: 'no-store' });
+    const payload = await response.json();
+    if (!response.ok) throw new Error(payload.message || payload.error || '讀取失敗');
+    state.insightsCache = payload;
+    renderInsights(payload);
+  } catch (error) {
+    els.insightsContent.innerHTML = `<div class="empty-state">目前無法讀取商家洞察：${escapeHtml(error?.message || '讀取失敗')}</div>`;
+  }
+}
+
 /* ────────────────────────────── Traces view ─────────────────────────────── */
 
 async function loadTraces() {
@@ -1067,6 +1617,25 @@ function wireEvents() {
   });
   $('#refresh-traces').addEventListener('click', loadTraces);
   $('#refresh-eval').addEventListener('click', loadEval);
+  $('#refresh-insights')?.addEventListener('click', loadInsights);
+  els.insightsDays?.addEventListener('change', loadInsights);
+  $('#privacy-open')?.addEventListener('click', () => { void openPrivacyModal(); });
+  $('#consent-learn')?.addEventListener('click', () => { void openPrivacyModal(); });
+  $('#consent-allow')?.addEventListener('click', () => { void setAnalyticsConsent(true); });
+  $('#consent-essential')?.addEventListener('click', () => { void setAnalyticsConsent(false); });
+  els.privacyClose?.addEventListener('click', closePrivacyModal);
+  if (els.privacyModal) {
+    els.privacyModal.addEventListener('click', (event) => {
+      if (event.target === els.privacyModal) {
+        closePrivacyModal();
+        return;
+      }
+      void handlePrivacyAction(event);
+    });
+  }
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && isPrivacyOpen()) closePrivacyModal();
+  });
 }
 
 function init() {
@@ -1074,6 +1643,7 @@ function init() {
   autoGrow();
   resetInspector();
   resetQwenDrawer();
+  void initAnalytics();
   loadHealth();
   clearInterval(state.healthTimer);
   state.healthTimer = setInterval(loadHealth, 30000);

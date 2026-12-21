@@ -64,6 +64,9 @@ CHAT_MODEL=qwen3.5:9b node server.js
 | `RERANK_K` | `4` | 進入 clef score 的候選數 |
 | `FINAL_K` | `3` | 最終顯示與生成的候選數 |
 | `SHOPPING_INTENT_THRESHOLD` | `0.55` | 購物意圖門檻 |
+| `ANALYTICS_RETENTION_DAYS` | `180` | 分析事件與 Demo 購買紀錄的保留天數 |
+| `INSIGHTS_K_ANONYMITY` | `5` | 商家洞察分組的最小訪客人數（最低強制 3） |
+| `PRIVACY_POLICY_VERSION` | `2026-12-21-v1` | 同意紀錄所屬的政策版本 |
 
 ## 2. 這個 MVP 包含什麼
 
@@ -83,6 +86,8 @@ CHAT_MODEL=qwen3.5:9b node server.js
 - **Qwen 完整輸出**：聊天輸入框上方有可收合的「Qwen 完整輸出」面板，預設收起；展開可看每回的需求抽取完整 JSON、生成內容與原始輸出，即使 guard 退回模板也看得到 Qwen 當回真正的原始輸出。
 - **多輪**：session 保存最近 20 則訊息與上一輪結構化需求；追問回覆、追加或放寬條件會合併成新的完整需求。
 - **可觀察性**：每個決策有 trace（意圖、槽位、硬條件、計數、clef 評分、覆核、Qwen 原始輸出、模型耗時、降級紀錄），寫入 `data/logs/traces.ndjson`。
+- **自願式第一方分析**：首次載入有明確的同意橫幅；未同意時不寫入分析事件。「隱私」中心可撤回同意、自填性別／年齡層／國家地區、查看自己的觀看與 Demo 購買紀錄、下載匯出檔及刪除分析資料。
+- **隱私優先的商家洞察**：只顯示已同意訪客的聚合統計（熱門商品、品類、轉換、自填人口統計、IP 粗略地區）；沒有個別訪客明細，人口與地區分組低於 K 門檻會被隱藏。原始 IP 不落盤，國籍不由 IP 推斷。
 - **離線評估**：`data/eval_set.jsonl` 240 筆合成標註案例，量測意圖、槽位 F1、模式、Recall@3、Top-1、NDCG@3、硬約束滿足率與延遲；UI「離線評估」讀取報告。
 
 ## 3. 系統流程
@@ -228,6 +233,8 @@ VALUES ('laptop-11', 'My New Laptop', 'ASUS', 'laptop', 41900, 8, '台灣', '["q
 - **決策透視**（右側）：意圖、約束 chips、檢索漏斗、最終候選、九階段狀態、耗時、原始決策 JSON。
 - **決策紀錄**：本機 trace、平均／P95 延遲、模式統計、商品與決策 JSON（含 Qwen 原始輸出）。
 - **離線評估**：最新報告指標、分類別表現、方法與限制。
+- **隱私**：右上角「隱私」開啟同意與個人資料中心；首次載入的同意橫幅可選擇「只保留必要功能」或「允許分析」。
+- **商家洞察**：新的導覽頁，顯示同意訪客的聚合事件、熱門商品、品類、轉換率、自填人口統計與 IP 粗略地區；不含個人明細。商品卡有「記錄購買（Demo）」按鈕，只在同意分析後出現。
 - 響應式：<1060px 收起右側面板；<820px 單欄；商品卡手機單欄。
 
 ![Shopping MVP 推薦結果](docs/chat.png)
@@ -236,7 +243,67 @@ Qwen 完整輸出面板預設收起，展開後可查看抽取 JSON、生成文�
 
 ![Qwen 完整輸出](docs/qwen.png)
 
-## 8. 離線評估
+## 8. 隱私、同意與商家洞察
+
+這一層的目標是讓商家能從**已同意訪客**的第一方行為資料得到決策依據，而不是建立規避使用者的追蹤。設計與使用者權利完整說明見 [`PRIVACY.md`](PRIVACY.md)。
+
+### 8.1 會收集什麼、不收集什麼
+
+| 資料 | 收集方式 | 是否可選 |
+|---|---|---|
+| 商品曝光（`product_impression`） | 同意後，助理回傳商品卡時由前端送往 `/api/analytics/events` | 只有同意分析才會記錄 |
+| 商品查看（`product_view`） | 同意後，點開「查看完整證據」時記錄；同一張卡只記一次 | 只有同意分析才會記錄 |
+| Demo 購買（`analytics_purchases`） | 同意後，按「記錄購買（Demo）」；伺服器由 SQLite 商品價格計算金額 | 只有同意分析才會出現按鈕 |
+| 性別、年齡層、國家／地區 | **可選自填**，在「隱私」中心儲存 | 不填也不會影響使用 |
+| IP 粗略地區 | 同意時由 edge header 推估（`cf-ipcountry`、`x-vercel-ip-country`、`cloudfront-viewer-country`、`x-country-code`），本機／私人網路記為 `local`，無法解析記為 `unknown` | 只有同意分析才會記錄 |
+| 同意紀錄 | 每次允許／撤回寫入 `analytics_consent_log`（決策、時間、政策版本） | 撤回後記錄 `analytics=false` |
+
+**明確不收集／不推斷：**
+
+- 不把原始 IP 寫入 SQLite、log 檔或回應；也不呼叫外部 IP geolocation API。IP 只能用來推估非常粗略的網路地區，**不等於國籍**，因此本專案不從 IP 推斷國籍、族裔或語言。
+- 不用名字、頭像或瀏覽行為推測性別、年齡、國籍；這些欄位只有使用者自填才有值。
+- 不把原始對話文字、原始 IP 或個別訪客 ID 放進商家洞察。分析事件只有 `product_impression` 和 `product_view` 與商品 id；不記錄聊天內容。
+
+### 8.2 同意流程
+
+- 首次載入時，預設沒有任何分析同意；底部橫幅提供「只保留必要功能」與「允許分析」兩個同級選項，沒有預先勾選。
+- 第一次選「只保留必要功能」時，瀏覽器只在 localStorage 記住選擇與訪客 id，**不向伺服器送出分析紀錄**。之後仍可從「隱私」重新允許。
+- 只有伺服器收到 `POST /api/analytics/consent {analytics:true}` 後，事件與 Demo 購買 API 才會寫入資料。
+- 「撤回分析同意」會停止寫入未來事件、立即清除已保存的 IP 粗略地區；先前已寫入的事件／購買仍會保留，直到使用者按「刪除我的分析資料」或保留期到期。撤回同意的訪客不會出現在商家洞察中。
+- 使用者可以在「隱私」查看自己的最近觀看與 Demo 購買紀錄、自填資料、匯出 JSON，或刪除全部分析資料。
+
+![隱私與個人資料中心](docs/privacy.png)
+
+### 8.3 使用者資料權利與端點
+
+| 權利 | 端點 |
+|---|---|
+| 查看同意狀態與自己的分析資料 | `GET /api/privacy/me?visitorId=...` |
+| 下載自己的分析資料（JSON） | `GET /api/privacy/export?visitorId=...` |
+| 刪除自己的分析資料 | `DELETE /api/privacy/me?visitorId=...` |
+| 查看可選自填欄位與政策版本 | `GET /api/privacy/options` |
+| 儲存自填資料 | `POST /api/privacy/profile` |
+
+`visitorId` 是瀏覽器產生的隨機 UUID，只作為 pseudonymous key，不是帳號，也不是登入憑證。**目前的刪除功能只刪除分析資料**（事件、Demo 購買、自填資料、IP 粗略地區、同意紀錄）；本機的對話 session 與 `data/logs/traces.ndjson` 決策日誌屬於另一個服務運作紀錄，沒有和 `visitorId` 關聯，因此不會被此端點刪除。上線前應把這兩類資料的保存期限與刪除流程一起整合，見限制章節。
+
+### 8.4 商家洞察
+
+`GET /api/insights?days=30` 回傳：
+
+- 同意且活躍的訪客數、商品曝光、商品查看、Demo 購買訂單／件數／金額、查看→購買轉換率。
+- 熱門商品（曝光、查看、購買、營收）與品類表現。
+- 自填性別、年齡層、國家／地區分佈。
+- IP 粗略地區分佈（標示「不是國籍」）。
+
+所有查詢都只納入目前 `analytics_consent=1` 的訪客；沒有任何個別 visitor row、原始 IP 或 trace。人口統計與 IP 地區分組使用 **k-anonymity**：少於 `INSIGHTS_K_ANONYMITY`（預設 5，最低 3）位訪客的分組不顯示，只顯示「已隱藏 N 個小樣本分組」。熱門商品是聚合的商品層級數字，不含訪客 id。
+
+目前是 local MVP：`/api/insights` 尚未加上商家帳號／SSO 授權，僅適合本機展示；上線前必須加上獨立的商家身分驗證與最小權限。可選的自填資料是使用者主動提供，設計上不把敏感資料用來做自動化歧視或價格剝削。
+
+![商家洞察](docs/insights.png)
+
+*截圖以驗證用的示範訪客資料呈現；已於驗證後清除，不會留在目前資料庫。*
+
+## 9. 離線評估
 
 資料集：`data/eval_set.jsonl`，由 `scripts/build-eval.mjs` 以固定 seed 產生 **240 筆合成標註案例**：
 
@@ -291,23 +358,23 @@ node scripts/evaluate.mjs --limit 16 --stratified --generate
 
 正式決策仍需全量重跑、人工覆核與 A/B 測試；這個小型抽樣只用於工程驗證。
 
-## 9. 測試
+## 10. 測試
 
 ```bash
 node --test tests/*.test.mjs
 ```
 
-單元測試不需要 Ollama：涵蓋中文分詞、BM25、SQLite repository 的 seed／SQL 查詢、硬過濾、近似選項原因、確定性 parser、正規化、回答 guard（含候選數量）、意圖門檻／回饋規則與 fallback。
+單元測試不需要 Ollama：目前 **20 項**，涵蓋中文分詞、BM25、SQLite repository 的 seed／SQL 查詢、硬過濾、近似選項原因、確定性 parser、正規化、回答 guard（含候選數量）、意圖門檻／回饋規則、fallback，以及分析同意、撤回、購買、匯出／刪除、k-anonymity 與 IP 粗略地區 helper。
 
-手動／Playwright 煙霧測試（需要 Ollama 模型）：科技筆電推薦、Qwen 面板收合與展開、追問後補預算、非購物訊息、無完全匹配＋放寬條件、決策紀錄與評估頁。
+手動／Playwright 煙霧測試（需要 Ollama 模型）：科技筆電推薦、Qwen 面板收合與展開、追問後補預算、非購物訊息、無完全匹配＋放寬條件、決策紀錄與評估頁；另外驗證了同意橫幅允許／拒絕、拒絕後零分析請求、Privacy 中心自填資料、商品曝光／查看、Demo 購買、匯出／刪除、k-anonymity 隱藏與商家洞察頁。
 
-## 10. 專案結構
+## 11. 專案結構
 
 ```text
 shopping-mvp/
-├── server.js                  # HTTP、SSE、靜態檔、SQLite 商品 API、trace API
+├── server.js                  # HTTP、SSE、靜態檔、SQLite 商品／分析／隱私 API、trace API
 ├── data/
-│   ├── schema.sql             # products 表 DDL
+│   ├── schema.sql             # products + analytics_* 表 DDL
 │   ├── shopping.db            # SQLite 商品資料庫（首次啟動自動 seed）
 │   ├── eval_set.jsonl         # 240 筆標註案例
 │   ├── eval-report.json       # 最近一次評估
@@ -319,6 +386,7 @@ shopping-mvp/
 │   ├── vocab.js               # 科技商品受控詞表
 │   ├── catalog.js             # seed 商品定義（42 筆）
 │   ├── database.js            # SQLite ProductRepository
+│   ├── analytics.js           # 同意、事件、購買、匯出／刪除、聚合洞察（AnalyticsRepository）
 │   ├── ollama.js              # /v1/systemone、/api/chat、/api/embed
 │   ├── retrieval.js           # BM25、DenseIndex、RRF
 │   ├── slots.js               # qwen schema + clef choice + 規則校驗
@@ -335,11 +403,14 @@ shopping-mvp/
 │   ├── precompute-scores.mjs  # 可選 clef 分數快取
 │   └── warm-embeddings.mjs
 ├── tests/core.test.mjs
+├── tests/intent.test.mjs
+├── tests/analytics.test.mjs
+├── PRIVACY.md                 # 隱私與資料處理說明
 ├── docs/
 └── README.md
 ```
 
-## 11. API
+## 12. API
 
 | Method | Path | 說明 |
 |---|---|---|
@@ -349,6 +420,15 @@ shopping-mvp/
 | POST | `/api/chat/stream` | SSE；`progress`、`result`、`error` |
 | GET | `/api/traces?limit=25` | 最近決策與統計 |
 | GET | `/api/eval` | 最近評估報告 |
+| GET | `/api/privacy/options` | 政策版本、可自填欄位選項、K 門檻與保留天數 |
+| POST | `/api/analytics/consent` | `{visitorId, analytics}`；寫入同意決定與粗略地區 |
+| POST | `/api/analytics/events` | 批次商品曝光／查看事件；未同意時回 `accepted: 0` |
+| POST | `/api/analytics/purchases` | Demo 購買；需同意，價格由 SQLite 商品表決定 |
+| POST | `/api/privacy/profile` | 自填性別、年齡層、國家／地區；需同意 |
+| GET | `/api/privacy/me?visitorId=...` | 自己的同意狀態、聚合計數與最近觀看／購買紀錄 |
+| GET | `/api/privacy/export?visitorId=...` | 下載自己的分析資料 JSON |
+| DELETE | `/api/privacy/me?visitorId=...` | 刪除分析資料（不含對話 session／trace） |
+| GET | `/api/insights?days=30` | 商家聚合洞察；低於 K 門檻的人口／地區分組隱藏 |
 
 SSE 範例：
 
@@ -360,7 +440,7 @@ curl -N http://127.0.0.1:8787/api/chat/stream \
 
 最後的 `event: result` 內含 `products`、`decision`、`qwen`。`qwen.extraction.raw` 與 `qwen.generation.raw` 就是 Qwen 這一回的完整原始輸出，UI 的「Qwen 完整輸出」面板直接使用這兩個欄位。
 
-## 12. 已知限制與下一步
+## 13. 已知限制與下一步
 
 - **延遲**：本機 9B 等級模型是真實成本。在 M2 Max 64GB 上一則完整推薦常見數十秒到兩分鐘，模型剛載入或同時有其他模型佔用 GPU 時更久。UI 有 SSE 階段進度，但最終文案不是 token streaming；Qwen 原始輸出在完成後才顯示。
 - **商品資料**：42 筆 seed 商品以真實品牌／型號作為 demo；價格、促銷、庫存、評分為示意資料。上線應在每次請求即時查官方 API／ERP，而不是使用靜態 DB 快照。
@@ -369,10 +449,14 @@ curl -N http://127.0.0.1:8787/api/chat/stream \
 - **品牌僅支援排除**：沒有「只要某品牌」槽位；`not_brand` 可自由輸入，正面品牌偏好未建模。
 - **生成 guard 保守**：Qwen 偶爾會多算候選數或誤用近似語句，會退回模板；原始輸出可在 Qwen 面板查看。這保障正確性，但部分回覆會較制式。
 - **合成評估集**：240 筆標註適合回歸，不是人工標註的線上基準；小樣本結果不能外推。
-- **無帳號／購物車／結帳**：本 MVP 聚焦「理解 → 推薦 → 解釋」。
+- **無帳號／購物車／結帳**：本 MVP 聚焦「理解 → 推薦 → 解釋」；「記錄購買（Demo）」只寫入分析用購買紀錄，不會扣庫存、收款或建立訂單。
+- **商家頁尚未有獨立授權**：`/api/insights` 與隱私 API 沒有商家帳號、SSO 或角色權限；任何能連到這個 local 服務的人都可以讀取聚合洞察。上線前必須加上商家身分驗證、存取日誌與最小權限。
+- **刪除範圍**：`DELETE /api/privacy/me` 刪除分析事件、Demo 購買、自填資料、IP 粗略地區與同意紀錄；對話 session 與 trace 日誌目前分開保存，沒有和 `visitorId` 關聯，因此不會一併刪除。要把「刪除我的資料」做成完整的資料主體權利流程，需把這兩類紀錄也納入。
+- **IP 推測地區的限制**：目前只信任部署環境的 edge country header；直接連線且沒有 header 的公網 IP 會被記為 `unknown`，本機則為 `local`。沒有接外部 GeoIP API；若未來要接，必須先做隱私影響評估與供應商盡職調查，且不能把結果叫「國籍」。
+- **法規遵循不是自動的**：同意橫幅、撤回、匯出與刪除是隱私工程基礎，不構成法律意見。上線前仍需依實際營運地區（例如台灣個人資料保護法、香港 PDPO、GDPR 等）補齊隱私政策、資料處理者合約、保存期限、跨境傳輸與客服流程。
 - **Node 版本**：需要 Node 22.5+ 才有內建 `node:sqlite`；若環境較舊，可把 repository 換成 `better-sqlite3` 等相容驅動。
 
-## 13. 設計取捨回顧
+## 14. 設計取捨回顧
 
 1. 商品事實存 SQLite，LLM 不作為唯一檢索層；品牌與價格由資料庫提供。
 2. 硬約束先由資料庫／規則過濾，否定條件規則化。

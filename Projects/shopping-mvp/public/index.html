@@ -25,9 +25,11 @@
         <button class="nav-item is-active" data-view="chat" type="button">選物對話</button>
         <button class="nav-item" data-view="traces" type="button">決策紀錄</button>
         <button class="nav-item" data-view="eval" type="button">離線評估</button>
+        <button class="nav-item" data-view="insights" type="button">商家洞察</button>
       </nav>
 
       <div class="top-actions">
+        <button class="privacy-btn" id="privacy-open" type="button" title="隱私與個人資料設定">隱私</button>
         <div class="model-pill" id="health-pill" title="正在檢查 Ollama 模型">
           <span class="status-dot"></span>
           <span id="health-text">連線中…</span>
@@ -188,7 +190,55 @@
         </div>
         <div id="eval-content"></div>
       </section>
+
+      <!-- ───────────────────────── Merchant insights ───────────────────────── -->
+      <section class="view view-page" id="view-insights" aria-label="商家洞察" hidden>
+        <div class="page-head">
+          <div>
+            <span class="eyebrow">CONSENTED FIRST-PARTY INSIGHTS</span>
+            <h1>商家洞察</h1>
+            <p>只顯示已同意分析之訪客的聚合資料。性別、年齡層與國家／地區僅來自自填；IP 只用於粗略地區推測，不是國籍。這裡沒有任何訪客明細或原始 IP。</p>
+          </div>
+          <div class="page-actions">
+            <label class="inline-select">期間
+              <select id="insights-days">
+                <option value="7">近 7 天</option>
+                <option value="30" selected>近 30 天</option>
+                <option value="90">近 90 天</option>
+              </select>
+            </label>
+            <button class="ghost-btn" id="refresh-insights" type="button">重新整理</button>
+          </div>
+        </div>
+        <div id="insights-content"></div>
+      </section>
     </main>
+  </div>
+
+  <section class="consent-banner" id="consent-banner" role="region" aria-labelledby="consent-title" hidden>
+    <div class="consent-copy">
+      <span class="eyebrow">YOUR DATA, YOUR CHOICE</span>
+      <strong id="consent-title">要開啟可選的分析資料嗎？</strong>
+      <p>只在你的明確同意下，我們才會記錄商品曝光、查看與 Demo 購買，以及可選的自填性別／年齡層／國家地區；IP 只用來推估粗略地區（不是國籍），不會儲存原始 IP。未同意時仍可正常使用購物對話。</p>
+      <button type="button" class="link-btn" id="consent-learn">查看隱私設定</button>
+    </div>
+    <div class="consent-actions">
+      <button class="consent-btn consent-btn--essential" id="consent-essential" type="button">只保留必要功能</button>
+      <button class="consent-btn consent-btn--allow" id="consent-allow" type="button">允許分析</button>
+    </div>
+  </section>
+
+  <div class="modal-backdrop" id="privacy-modal" hidden>
+    <section class="modal-panel privacy-panel" role="dialog" aria-modal="true" aria-labelledby="privacy-title" tabindex="-1">
+      <div class="privacy-modal-head">
+        <div>
+          <span class="eyebrow">PRIVACY &amp; DATA</span>
+          <h2 id="privacy-title">隱私與個人資料</h2>
+        </div>
+        <button type="button" class="modal-close" id="privacy-close" aria-label="關閉隱私設定">×</button>
+      </div>
+      <div class="privacy-modal-body" id="privacy-body"></div>
+    </section>
   </div>
 
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
